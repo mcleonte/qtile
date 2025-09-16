@@ -472,7 +472,8 @@ class Connection:
         self.sym_to_codes = None
         self.refresh_keymap()
 
-        self.modmap = None
+        self.modmap = {}
+        self.reverse_modmap = {}
         self.refresh_modmap()
 
         self._cmaps = {}
@@ -556,13 +557,18 @@ class Connection:
             value = modmap.setdefault(name, [])
             value.append(keycode)
         self.modmap = modmap
+        # reverse modmap: keycode -> modifier (skip 0; first wins)
+        reverse: dict[int, str] = {}
+        for mod_name, keycodes in modmap.items():
+            for code in keycodes:
+                if code == 0:
+                    continue
+                reverse.setdefault(code, mod_name)
+        self.reverse_modmap = reverse
 
     def get_modifier(self, keycode):
         """Return the modifier matching keycode"""
-        for n, l in self.modmap.items():
-            if keycode in l:
-                return n
-        return None
+        return self.reverse_modmap.get(keycode)
 
     def keysym_to_keycode(self, keysym):
         return self.sym_to_codes.get(keysym, [0])
