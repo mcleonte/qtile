@@ -10,6 +10,9 @@ Qtile x.xx.x, released xxxx-xx-xx:
         BackgroundPoll above, and depends on aiohttp as a result. in-tree
         widgets that use GenPollUrl also depend on aihottp now.
     * bugfixes
+      - X11: mask only unbound Mod1..Mod5 bits to prevent spurious modifier bits and preserve all valid bound modifiers.
+      - X11: recompute the modifier mask on layout/modmap changes (MappingNotify)
+        so layout-specific modifiers (e.g., AltGr on Mod5) can work without Qtile restart.
 
 Qtile 0.33.0, released 2025-07-24:
     !!! breaking changes !!!

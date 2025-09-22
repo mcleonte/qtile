@@ -173,14 +173,7 @@ class Core(base.Core):
         self._painter = None
         self._xtest = self.conn.conn(xcffib.xtest.key)
 
-        numlock_code = self.conn.keysym_to_keycode(xcbq.keysyms["num_lock"])[0]
-        self._numlock_mask = xcbq.ModMasks.get(self.conn.get_modifier(numlock_code), 0)
-        self._valid_mask = ~(
-            self._numlock_mask
-            | xcbq.ModMasks["lock"]
-            | xcbq.AllButtonsMask
-            | xcbq.PointerMotionHintMask
-        )
+        self.refresh_modmask()
 
         # The last motion notify event that we still need to handle
         self._motion_notify: xcffib.Event | None = None
@@ -188,6 +181,31 @@ class Core(base.Core):
         self._last_motion_time = 0
 
         self.last_focused: base.Window | None = None
+
+    def refresh_modmask(self) -> int:
+        """Compute mask to ignore lock/numlock/buttons and unbound Mod1..Mod5."""
+
+        # NumLock bit from current mapping
+        numlock_code = self.conn.keysym_to_keycode(xcbq.keysyms["num_lock"])[0]
+        mod_name = self.conn.get_modifier(numlock_code) or ""
+        self._numlock_mask = xcbq.ModMasks.get(mod_name, 0)
+
+        # Mask unbound Mod slots to avoid spurious modifier bits
+        # Preserve bound Mod slots to avoid breaking valid bindings (e.g., AltGr on Mod5).
+        unbound_mod_mask = 0
+        modmap = self.conn.modmap
+        for name in ("mod1", "mod2", "mod3", "mod4", "mod5"):
+            if not modmap.get(name):
+                unbound_mod_mask |= xcbq.ModMasks[name]
+
+        invalid = (
+            self._numlock_mask
+            | xcbq.ModMasks["lock"]
+            | xcbq.AllButtonsMask
+            | unbound_mod_mask
+        )
+        self._valid_mask = ~invalid
+        return self._valid_mask
 
     @property
     def name(self):
@@ -753,7 +771,9 @@ class Core(base.Core):
         assert self.qtile is not None
 
         self.conn.refresh_keymap()
-        if event.request == xcffib.xproto.Mapping.Keyboard:
+        self.conn.refresh_modmap()
+        self.refresh_modmask()
+        if event.request in (xcffib.xproto.Mapping.Keyboard, xcffib.xproto.Mapping.Modifier):
             self.qtile.grab_keys()
 
     def handle_MapRequest(self, event) -> None:  # noqa: N802
