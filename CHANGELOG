@@ -9,6 +9,7 @@ Qtile x.xx.x, released xxxx-xx-xx:
       - the GenPollUrl widget now uses the asyncio infrastrcutre of
         BackgroundPoll above, and depends on aiohttp as a result. in-tree
         widgets that use GenPollUrl also depend on aihottp now.
+      - mod-tap keys: works globally and inside KeyChord; new `on_release` kwarg on `Key`/`KeyChord` controls deferred (tap-on-release) behavior (default: auto, defers only when the same key is also used as a modifier in the same scope).
     * bugfixes
       - X11: mask only unbound Mod1..Mod5 bits to prevent spurious modifier bits and preserve all valid bound modifiers.
       - X11: recompute the modifier mask on layout/modmap changes (MappingNotify)

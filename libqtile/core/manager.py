@@ -34,6 +34,7 @@ import subprocess
 import tempfile
 import time
 from collections import defaultdict
+from collections.abc import Iterable
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -47,6 +48,7 @@ from libqtile.command.client import InteractiveCommandClient
 from libqtile.command.interface import IPCCommandServer, QtileCommandInterface
 from libqtile.config import Click, Drag, Key, KeyChord, Match, Mouse, Rule, Screen, ScreenRect
 from libqtile.config import ScratchPad as ScratchPadConfig
+from libqtile.confreader import ConfigError
 from libqtile.core.lifecycle import lifecycle
 from libqtile.core.loop import LoopContext
 from libqtile.core.state import QtileState
@@ -110,6 +112,9 @@ class Qtile(CommandObject):
         self.keys_map: dict[tuple[int, int], Key | KeyChord] = {}
         self.chord_stack: list[KeyChord] = []
 
+        self._pending_binding: Key | KeyChord | None = None
+        self._pending_keysym: int | None = None
+
         self.screens: list[Screen] = []
 
         libqtile.init(self)
@@ -151,6 +156,7 @@ class Qtile(CommandObject):
         self._process_screens(reloading=not initial)
 
         # Map and Grab keys
+        self._setup_defer_flags()
         for key in self.config.keys:
             self.grab_key(key)
 
@@ -489,32 +495,157 @@ class Qtile(CommandObject):
         self.core.painter.fill(screen, background)
 
     def process_key_event(self, keysym: int, mask: int) -> tuple[Key | KeyChord | None, bool]:
-        key = self.keys_map.get((keysym, mask), None)
+
+        # Cancel any pending deferred tap on a new key event
+        self._clear_pending_binding()
+
+        # Resolve only exact (keysym, mask) matches.
+        key = self.keys_map.get((keysym, mask))
         if key is None:
             logger.debug("Ignoring unknown keysym: %s, mask: %s", keysym, mask)
             return (None, False)
 
         if isinstance(key, KeyChord):
+            if key.on_release:
+                self._pending_binding = key
+                self._pending_keysym = keysym
+                return (key, True)
             self.grab_chord(key)
+            return (key, key.swallow)
+
+        return self._handle_simple_key(key, keysym, from_release=False)
+
+    def _execute_pending_binding(self) -> None:
+        """Execute and clear any pending binding if present."""
+        binding = self._pending_binding
+        keysym = self._pending_keysym
+        self._clear_pending_binding()
+
+        if binding is None or keysym is None:
+            return
+
+        if isinstance(binding, KeyChord):
+            self.grab_chord(binding)
         else:
-            # Keep track if we have executed a command
-            executed = False
-            for cmd in key.commands:
-                if cmd.check(self):
-                    status, val = self.server.call(
-                        (cmd.selectors, cmd.name, cmd.args, cmd.kwargs, False)
-                    )
-                    if status in (interface.ERROR, interface.EXCEPTION):
-                        logger.error("KB command error %s: %s", cmd.name, val)
-                    executed = True
-            if self.chord_stack and (not self.chord_stack[-1].mode or key.key == "Escape"):
-                self.ungrab_chord()
-            # We never swallow when no commands have been executed,
-            # even when key.swallow is set to True
-            elif not executed:
-                return (key, False)
+            self._handle_simple_key(binding, keysym, from_release=True)
+
+    def _clear_pending_binding(self) -> None:
+        self._pending_binding = self._pending_keysym = None
+
+    def _handle_simple_key(self, key: Key, keysym: int, from_release: bool) -> tuple[Key, bool]:
+        """Unified simple-key handler for both press and release paths.
+
+        - On press (from_release=False): may defer execution when the binding is
+          marked for on-release semantics (e.g. the physical key also acts as a
+          modifier elsewhere in the scope).
+        - On release (from_release=True): direct execution without deferral.
+
+        Returns the (key, swallow) pair as expected by process_key_event.
+        """
+        if not from_release and not key.modifiers and bool(key.on_release):
+            self._pending_binding = key
+            self._pending_keysym = keysym
+            return (key, True)
+
+        # Execute bound commands (if any)
+        executed = False
+        for cmd in key.commands:
+            if cmd.check(self):
+                status, val = self.server.call(
+                    (cmd.selectors, cmd.name, cmd.args, cmd.kwargs, False)
+                )
+                if status in (interface.ERROR, interface.EXCEPTION):
+                    logger.error("KB command error %s: %s", cmd.name, val)
+                executed = True
+        # Exit non-modal chord or if Escape, but only if we executed something
+        if executed and (
+            self.chord_stack and (not self.chord_stack[-1].mode or key.key == "Escape")
+        ):
+            self.ungrab_chord()
+        # Do not swallow if nothing executed (even if key.swallow is True)
+        elif not executed:
+            return (key, False)
+        # Note: cancellation of pending leader is handled by the early guard above.
+
         # Return whether we have handled the key based on the key's swallow parameter
         return (key, key.swallow)
+
+    def _mods_for_keysym(self, keysym: int) -> set[str]:
+        if self.core.name != "x11":
+            return set()
+        conn = getattr(self.core, "conn", None)
+        if conn is None:
+            return set()
+        mods: set[str] = set()
+        try:
+            for keycode in conn.keysym_to_keycode(keysym):
+                mod_name = conn.get_modifier(keycode)
+                if mod_name:
+                    mods.add(mod_name)
+        except Exception:
+            return set()
+        return mods
+
+    def _setup_defer_flags(self) -> None:
+        """Annotate bindings with whether they should defer until release."""
+
+        keysym_mod_cache: dict[int, frozenset[str]] = {}
+
+        def mods_for(binding: Key | KeyChord) -> frozenset[str]:
+            cached = getattr(binding, "_qtile_modtap_mods", None)
+            if cached is not None:
+                return cached
+            keysym, _ = self.core.lookup_key(binding)
+            mods = keysym_mod_cache.get(keysym)
+            if mods is None:
+                mods = frozenset(self._mods_for_keysym(keysym))
+                keysym_mod_cache[keysym] = mods
+            binding._qtile_modtap_mods = mods  # type: ignore[attr-defined]
+            return mods
+
+        def walk(bindings: Iterable[Key | KeyChord], inherited_modifiers: set[str]) -> None:
+            # Collect all modifiers used by any binding in THIS scope first (order-independent)
+            scope_modifiers = set(inherited_modifiers)
+            for b in bindings:
+                if b.modifiers:
+                    scope_modifiers.update(b.modifiers)
+
+            # Now resolve each binding using the full set of modifiers present in this scope
+            for binding in bindings:
+                if binding.modifiers:
+                    # For bindings already using modifiers, honor explicit truthiness; default None -> False
+                    binding.on_release = bool(binding.on_release)
+                else:
+                    binding.on_release = self._resolve_on_release(
+                        binding,
+                        scope_modifiers,
+                        mods_for(binding),
+                    )
+
+                if isinstance(binding, KeyChord):
+                    walk(binding.submappings, scope_modifiers)
+
+        walk(self.config.keys, set())
+
+    def _resolve_on_release(
+        self,
+        binding: Key | KeyChord,
+        scope_modifiers: set[str],
+        mods_for_binding: frozenset[str],
+    ) -> bool:
+        on_release = binding.on_release
+
+        if on_release is True:
+            return True
+        if on_release is False:
+            if mods_for_binding & scope_modifiers:
+                raise ConfigError(
+                    f"Binding {binding} conflicts with modifier usage in the same scope while on_release=False"
+                )
+            return False
+
+        # Default behaviour: defer only if this binding's physical key is also used as a modifier
+        return bool(mods_for_binding & scope_modifiers)
 
     def grab_keys(self) -> None:
         """Re-grab all of the keys configured in the key map
@@ -526,6 +657,7 @@ class Qtile(CommandObject):
         self.keys_map.clear()
         for key in keys.values():
             self.grab_key(key)
+        self._clear_pending_binding()
 
     def grab_key(self, key: Key | KeyChord) -> None:
         """Grab the given key event"""
@@ -541,11 +673,14 @@ class Qtile(CommandObject):
         """Ungrab a given key event"""
         keysym, mask_key = self.core.ungrab_key(key)
         self.keys_map.pop((keysym, mask_key))
+        if not self.chord_stack:
+            self._clear_pending_binding()
 
     def ungrab_keys(self) -> None:
         """Ungrab all key events"""
         self.core.ungrab_keys()
         self.keys_map.clear()
+        self._clear_pending_binding()
 
     def grab_chord(self, chord: KeyChord) -> None:
         self.chord_stack.append(chord)

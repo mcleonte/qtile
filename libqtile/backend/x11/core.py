@@ -54,6 +54,7 @@ EVENT_TO_HANDLER = {
     xcffib.xproto.ExposeEvent: "handle_Expose",
     xcffib.xproto.FocusOutEvent: "handle_FocusOut",
     xcffib.xproto.KeyPressEvent: "handle_KeyPress",
+    xcffib.xproto.KeyReleaseEvent: "handle_KeyRelease",
     xcffib.xproto.LeaveNotifyEvent: "handle_LeaveNotify",
     xcffib.xproto.MappingNotifyEvent: "handle_MappingNotify",
     xcffib.xproto.MapRequestEvent: "handle_MapRequest",
@@ -67,7 +68,6 @@ EVENT_TO_HANDLER = {
 _IGNORED_EVENTS = {
     xcffib.xproto.CreateNotifyEvent,
     xcffib.xproto.FocusInEvent,
-    xcffib.xproto.KeyReleaseEvent,
     # DWM handles this to help "broken focusing windows".
     xcffib.xproto.MapNotifyEvent,
     xcffib.xproto.NoExposureEvent,
@@ -716,6 +716,17 @@ class Core(base.Core):
             self._fake_KeyPress(event)
             # Grab the key again
             self.grab_key(key)
+
+    def handle_KeyRelease(self, event) -> None:  # noqa: N802
+        assert self.qtile is not None
+        keysym = self.conn.code_to_syms[event.detail][0]
+
+        if (
+            self.qtile._pending_binding is not None
+            and self.qtile._pending_keysym is not None
+            and keysym == self.qtile._pending_keysym
+        ):
+            self.qtile._execute_pending_binding()
 
     def handle_ButtonPress(self, event) -> None:  # noqa: N802
         assert self.qtile is not None

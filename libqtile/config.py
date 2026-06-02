@@ -73,6 +73,11 @@ class Key:
     swallow:
         Configures when we swallow the key binding. (Optional)
         Setting it to False will forward the key binding to the focused window after the commands have been executed.
+    on_release:
+        If ``True``, always defer execution until key release. If ``False``, never defer and
+        raise ``ConfigError`` when the binding's physical key also acts as a modifier in the
+        same scope. ``None`` (default) defers automatically only when the key is reused as a
+        modifier in that scope.
     """
 
     def __init__(
@@ -82,12 +87,14 @@ class Key:
         *commands: LazyCall,
         desc: str = "",
         swallow: bool = True,
+        on_release: bool | None = None,
     ) -> None:
         self.modifiers = modifiers
         self.key = key
         self.commands = commands
         self.desc = desc
         self.swallow = swallow
+        self.on_release = on_release
 
     def __repr__(self) -> str:
         return f"<Key ({self.modifiers}, {self.key})>"
@@ -122,6 +129,11 @@ class KeyChord:
     swallow:
         Configures when we swallow the key binding of the chord. (Optional)
         Setting it to False will forward the key binding to the focused window after the commands have been executed.
+    on_release:
+        If ``True``, always defer execution until key release. If ``False``, never defer and
+        raise ``ConfigError`` when the binding's physical key also acts as a modifier in the
+        same scope. ``None`` (default) defers automatically only when the key is reused as a
+        modifier in that scope.
     """
 
     def __init__(
@@ -133,6 +145,7 @@ class KeyChord:
         name: str = "",
         desc: str = "",
         swallow: bool = True,
+        on_release: bool | None = None,
     ):
         self.modifiers = modifiers
         self.key = key
@@ -153,6 +166,7 @@ class KeyChord:
             self.name = mode
             self.mode = True
         self.swallow = swallow
+        self.on_release = on_release
 
     def __repr__(self) -> str:
         return f"<KeyChord ({self.modifiers}, {self.key})>"
